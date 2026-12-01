@@ -38,6 +38,7 @@ Vue Component → useRpc() → typedInvoke → Tauri IPC → Rust command → Rp
 | XML parsing | `rpc/xml_parse.rs` | Парсинг XML-ответов через `quick_xml` |
 | Tray | `tray.rs` | Системный трей: меню, иконки, snooze/resume |
 | Updater | `updater.rs` | Self-update: скачивание, подмена бинарника, перезапуск |
+| Standalone client | `standalone_client.rs` | macOS: установка официального консольного клиента BOINC в папку пользователя (без установщика и пароля), запуск с `--insecure` |
 
 ## Потоки данных
 
@@ -51,6 +52,8 @@ Vue Component → useRpc() → typedInvoke → Tauri IPC → Rust command → Rp
 2. Rust: чтение `gui_rpc_auth.cfg` → TCP к `host:31416` → auth1/auth2 (MD5)
 3. При успехе → навигация на `/tasks`, старт polling
 4. При ошибке → exponential backoff (1s→30s, до 10 попыток)
+
+Папку данных локального клиента фронтенд берёт через `resolveLocalDataDir()`: `detect_boinc_data_dir` возвращает `~/Library/Application Support/BOINC Data`, если найден клиент, установленный самим Fresco (macOS), иначе используется платформенный путь из `defaultDataDir(os)`. Системная установка BOINC имеет приоритет над пользовательской (см. ADR-001).
 
 ### Обновление
 

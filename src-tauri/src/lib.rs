@@ -1,4 +1,5 @@
 mod rpc;
+mod standalone_client;
 mod tray;
 mod updater;
 
@@ -22,7 +23,6 @@ const BOINC_TIMEOUT_EXISTING_SECS: u64 = 300;
 const BOINC_TIMEOUT_FRESH_SECS: u64 = 180;
 const BOINC_RPC_ADDR: &str = "127.0.0.1:31416";
 const BOINC_CONNECT_POLL_MS: u64 = 500;
-const BREW_INSTALL_TIMEOUT_SECS: u64 = 900;
 const BOINC_DOWNLOAD_URL: &str = "https://boinc.berkeley.edu/download.php";
 
 pub(crate) struct AppState {
@@ -827,8 +827,8 @@ fn is_boinc_running() -> bool {
 /// Resolve the BOINC client executable path.
 ///
 /// When `client_dir` is empty, tries platform-specific candidate paths in order
-/// and returns the first one that exists. On macOS this covers both the app
-/// bundle install and the CLI-only install.
+/// and returns the first one that exists. On macOS this covers the app bundle
+/// install, the CLI-only install and the per-user client Fresco installs itself.
 ///
 /// When `client_dir` is provided, normalizes it (file vs directory) and checks
 /// that the resulting path exists.
@@ -839,12 +839,18 @@ fn resolve_boinc_exe(client_dir: &str) -> Result<String, String> {
         let candidates: Vec<String> = if cfg!(target_os = "windows") {
             vec![r"C:\Program Files\BOINC\boinc.exe".to_string()]
         } else if cfg!(target_os = "macos") {
-            vec![
+            let mut candidates = vec![
                 "/Applications/BOINCManager.app/Contents/Resources/boinc".to_string(),
                 "/Library/Application Support/BOINC Data/boinc".to_string(),
                 "/opt/homebrew/bin/boinc".to_string(),
                 "/usr/local/bin/boinc".to_string(),
-            ]
+            ];
+            // Last, so a system-wide install keeps priority over the client
+            // Fresco installs for the current user.
+            candidates.extend(
+                standalone_client::client_exe().map(|exe| exe.to_string_lossy().to_string()),
+            );
+            candidates
         } else {
             vec!["/usr/bin/boinc".to_string()]
         };
@@ -883,6 +889,17 @@ fn detect_boinc_client_dir() -> Result<String, String> {
     Ok(parent)
 }
 
+/// Data directory of the detected client when it differs from the platform
+/// default — that is, for the per-user client Fresco installs on macOS.
+#[tauri::command]
+fn detect_boinc_data_dir() -> Option<String> {
+    let exe_path = resolve_boinc_exe("").ok()?;
+    if !standalone_client::is_standalone_client(std::path::Path::new(&exe_path)) {
+        return None;
+    }
+    standalone_client::user_data_dir().map(|data_dir| data_dir.to_string_lossy().to_string())
+}
+
 #[derive(serde::Serialize)]
 struct BoincInstallOptions {
     boinc_present: bool,
@@ -902,17 +919,15 @@ fn current_platform() -> &'static str {
 }
 
 fn probe_package_managers() -> Vec<String> {
-    if cfg!(target_os = "windows") {
+    // Only Linux installs BOINC through a package manager: Windows uses the
+    // official installer and macOS the client Fresco downloads itself.
+    if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        &["brew"]
-    } else {
-        // Linux: only PMs the frontend has a command mapping for. brew on
-        // Linux exists but we don't render a brew-on-Linux install command,
-        // so probing for it would mislead the UI.
-        &["apt", "dnf", "pacman"]
-    };
+    // Only PMs the frontend has a command mapping for. brew on Linux exists
+    // but we don't render a brew-on-Linux install command, so probing for it
+    // would mislead the UI.
+    let candidates = ["apt", "dnf", "pacman"];
     let mut found = Vec::new();
     for pm in candidates {
         let mut cmd = std::process::Command::new(pm);
@@ -921,7 +936,7 @@ fn probe_package_managers() -> Vec<String> {
         cmd.stderr(std::process::Stdio::null());
         if let Ok(status) = cmd.status() {
             if status.success() {
-                found.push((*pm).to_string());
+                found.push(pm.to_string());
             }
         }
     }
@@ -939,46 +954,13 @@ fn detect_boinc_install_options() -> BoincInstallOptions {
 }
 
 #[tauri::command]
-async fn install_boinc_via_brew() -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("macOS-only".to_string());
-    }
-
-    // `kill_on_drop(true)` ensures that if the wrapping `tokio::time::timeout`
-    // fires we actually terminate `brew` instead of leaking a long-running
-    // background install (which could race with a user retry).
-    let child = tokio::process::Command::new("brew")
-        .args(["install", "boinc"])
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Failed to spawn brew: {e}"))?;
-
-    let output = match tokio::time::timeout(
-        std::time::Duration::from_secs(BREW_INSTALL_TIMEOUT_SECS),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Err(_) => {
-            return Err(format!(
-                "brew install timed out after {}s",
-                BREW_INSTALL_TIMEOUT_SECS
-            ));
-        }
-        Ok(inner) => inner.map_err(|e| format!("Failed to run brew: {e}"))?,
-    };
-
-    if output.status.success() {
+async fn install_boinc_client() -> Result<(), String> {
+    // BOINC may have appeared since the dialog opened, e.g. through the
+    // official installer the dialog links to.
+    if cfg!(target_os = "macos") && resolve_boinc_exe("").is_ok() {
         return Ok(());
     }
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let trimmed: String = stderr.chars().take(200).collect();
-    Err(if trimmed.is_empty() {
-        format!("brew install failed (exit {})", output.status)
-    } else {
-        trimmed
-    })
+    standalone_client::install().await
 }
 
 #[tauri::command]
@@ -991,7 +973,8 @@ async fn start_boinc_client(data_dir: String, client_dir: String) -> Result<(), 
         let mut cmd = std::process::Command::new(&exe_path);
         cmd.arg("--dir")
             .arg(&data_dir)
-            .arg("--redirectio");
+            .arg("--redirectio")
+            .args(standalone_client::launch_args(std::path::Path::new(&exe_path)));
 
         // On Windows, --daemon causes BOINC to skip GPU detection entirely,
         // so use CREATE_NO_WINDOW instead to hide the console.
@@ -1647,10 +1630,17 @@ mod install_options_tests {
         assert!(opts.package_managers.is_empty());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn install_options_macos_has_empty_pm_list() {
+        let opts = detect_boinc_install_options();
+        assert!(opts.package_managers.is_empty());
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
-    async fn install_boinc_via_brew_errors_on_non_macos() {
-        let err = install_boinc_via_brew().await.unwrap_err();
+    async fn install_boinc_client_errors_on_non_macos() {
+        let err = install_boinc_client().await.unwrap_err();
         assert_eq!(err, "macOS-only");
     }
 }
@@ -1882,7 +1872,8 @@ pub fn run() {
             start_boinc_client,
             detect_boinc_client_dir,
             detect_boinc_install_options,
-            install_boinc_via_brew,
+            install_boinc_client,
+            detect_boinc_data_dir,
             detect_boinc_manager_autostart,
             disable_boinc_manager_autostart,
             open_login_items_settings,

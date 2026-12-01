@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n";
 import { useFocusTrap } from "@vueuse/integrations/useFocusTrap";
 import { useConnectionStore } from "../stores/connection";
 import { CONNECTION_STATE } from "../types/boinc";
-import { getOS, defaultDataDir } from "../composables/usePlatform";
+import { resolveLocalDataDir } from "../composables/usePlatform";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: []; connected: [] }>();
@@ -56,8 +56,7 @@ async function doConnectLocal() {
   connecting.value = true;
   error.value = "";
   try {
-    const os = await getOS();
-    const dataDir = defaultDataDir(os);
+    const dataDir = await resolveLocalDataDir();
     await connection.connectToLocal(dataDir);
     if (connection.state === CONNECTION_STATE.CONNECTED) {
       emit("connected");

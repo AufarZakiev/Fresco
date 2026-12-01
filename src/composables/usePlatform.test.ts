@@ -11,6 +11,7 @@ import {
   defaultDataDir,
   defaultClientDir,
   detectClientDir,
+  resolveLocalDataDir,
   platformAssetPattern,
 } from "./usePlatform";
 
@@ -96,5 +97,33 @@ describe("detectClientDir", () => {
     const result = await detectClientDir();
     expect(result).toBe("/usr/local/bin");
     expect(mockInvoke).toHaveBeenCalledWith("detect_boinc_client_dir");
+  });
+});
+
+describe("resolveLocalDataDir", () => {
+  const USER_DATA_DIR = "/Users/alice/Library/Application Support/BOINC Data";
+  const MACOS_DEFAULT_DATA_DIR = "/Library/Application Support/BOINC Data";
+
+  function mockBackend(detectDataDir: () => Promise<string | null>) {
+    mockInvoke.mockImplementation(async (command: string) => {
+      if (command === "detect_boinc_data_dir") return detectDataDir();
+      if (command === "get_platform") return "macos";
+      return undefined;
+    });
+  }
+
+  it("returns the data directory of a per-user client", async () => {
+    mockBackend(() => Promise.resolve(USER_DATA_DIR));
+    expect(await resolveLocalDataDir()).toBe(USER_DATA_DIR);
+  });
+
+  it("falls back to the platform default for a system-wide client", async () => {
+    mockBackend(() => Promise.resolve(null));
+    expect(await resolveLocalDataDir()).toBe(MACOS_DEFAULT_DATA_DIR);
+  });
+
+  it("falls back to the platform default when detection fails", async () => {
+    mockBackend(() => Promise.reject(new Error("IPC failed")));
+    expect(await resolveLocalDataDir()).toBe(MACOS_DEFAULT_DATA_DIR);
   });
 });

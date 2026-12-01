@@ -15,10 +15,15 @@ const emit = defineEmits<{
   skip: [];
   copyCommand: [cmd: string];
   openUrl: [url: string];
+  openOfficialInstaller: [url: string];
 }>();
 
 const dialogRef = ref<HTMLElement | null>(null);
-const { activate, deactivate } = useFocusTrap(dialogRef);
+// Every button is disabled while the install runs, and a focus trap with
+// nothing to focus throws on Tab — so let it fall back to the dialog itself.
+const { activate, deactivate } = useFocusTrap(dialogRef, {
+  fallbackFocus: () => dialogRef.value ?? document.body,
+});
 const showMorePMs = ref(false);
 
 watch(
@@ -53,10 +58,7 @@ const PM_COMMANDS: Record<string, string> = {
   pacman: "sudo pacman -S boinc",
 };
 
-const hasBrew = computed(() =>
-  props.options.platform === "macos"
-    && props.options.package_managers.includes("brew"),
-);
+const isMacos = computed(() => props.options.platform === "macos");
 
 const linuxPMs = computed(() =>
   props.options.platform === "linux"
@@ -90,6 +92,10 @@ function handleDownloadClick() {
   emit("openUrl", props.options.official_download_url);
 }
 
+function handleOfficialInstallerClick() {
+  emit("openOfficialInstaller", props.options.official_download_url);
+}
+
 function handleOverlayClick() {
   if (props.installing) return;
   emit("skip");
@@ -103,6 +109,7 @@ function handleOverlayClick() {
         ref="dialogRef"
         class="onboarding-dialog"
         role="dialog"
+        tabindex="-1"
         aria-modal="true"
         aria-labelledby="onboarding-install-title"
         aria-describedby="onboarding-install-body"
@@ -116,21 +123,17 @@ function handleOverlayClick() {
         <div id="onboarding-install-body" class="onboarding-body">
           <p>{{ $t("onboarding.install.lead") }}</p>
 
-          <!-- macOS + Homebrew -->
-          <template v-if="hasBrew">
+          <!-- macOS: Fresco installs a per-user client itself -->
+          <template v-if="isMacos">
+            <p class="explanation" data-testid="macos-lead">
+              {{ $t("onboarding.install.macosLead") }}
+            </p>
             <p
               v-if="installing"
               class="install-progress"
-              data-testid="brew-progress"
+              data-testid="install-progress"
             >
-              {{ $t("onboarding.install.brewInProgress") }}
-            </p>
-          </template>
-
-          <!-- macOS without brew -->
-          <template v-else-if="options.platform === 'macos'">
-            <p class="explanation">
-              {{ $t("onboarding.install.macosNoBrewLead") }}
+              {{ $t("onboarding.install.macosInProgress") }}
             </p>
           </template>
 
@@ -201,26 +204,39 @@ function handleOverlayClick() {
           </button>
 
           <button
-            v-if="hasBrew"
+            v-if="isMacos"
             class="btn btn-primary"
-            data-testid="brew-install-btn"
+            data-testid="install-btn"
             :disabled="installing"
             @click="handleInstallClick"
           >
             {{
               installing
-                ? $t("onboarding.install.brewInProgress")
-                : $t("onboarding.install.brewAction")
+                ? $t("onboarding.install.macosInProgress")
+                : $t("onboarding.install.macosAction")
             }}
           </button>
 
           <button
-            v-else-if="options.platform === 'macos' || options.platform === 'windows' || (options.platform === 'linux' && !primaryCommand)"
+            v-else-if="options.platform === 'windows' || (options.platform === 'linux' && !primaryCommand)"
             class="btn btn-primary"
             data-testid="download-btn"
             @click="handleDownloadClick"
           >
             {{ $t("onboarding.install.downloadButton") }}
+          </button>
+        </div>
+
+        <!-- Below the buttons so that Skip, not this link, gets the initial focus. -->
+        <div v-if="isMacos" class="onboarding-alternative">
+          <button
+            class="btn-link"
+            type="button"
+            data-testid="official-installer-link"
+            :disabled="installing"
+            @click="handleOfficialInstallerClick"
+          >
+            {{ $t("onboarding.install.macosOfficialInstaller") }}
           </button>
         </div>
       </div>
@@ -325,11 +341,22 @@ function handleOverlayClick() {
   font-size: var(--font-size-sm);
 }
 
+.btn-link:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 .onboarding-footer {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-sm);
   padding: var(--space-lg) var(--space-xl);
   border-top: 1px solid var(--color-border);
+}
+
+.onboarding-alternative {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--space-xl) var(--space-lg);
 }
 </style>
