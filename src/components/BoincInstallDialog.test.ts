@@ -12,11 +12,11 @@ vi.mock("@vueuse/integrations/useFocusTrap", () => ({
 
 const DOWNLOAD_URL = "https://boinc.berkeley.edu/download.php";
 
-function macosBrewOptions(): BoincInstallOptions {
+function macosOptions(): BoincInstallOptions {
   return {
     boinc_present: false,
     platform: "macos",
-    package_managers: ["brew"],
+    package_managers: [],
     official_download_url: DOWNLOAD_URL,
   };
 }
@@ -73,17 +73,17 @@ describe("BoincInstallDialog", () => {
 
   it("does not render when closed", () => {
     const wrapper = mount(BoincInstallDialog, {
-      props: { open: false, options: macosBrewOptions(), installing: false },
+      props: { open: false, options: macosOptions(), installing: false },
       global: { mocks: { $t: (k: string) => k } },
     });
     mountedWrappers.push(wrapper);
     expect(document.body.querySelector(".dialog-overlay")).toBeNull();
   });
 
-  it("macOS+brew: emits install when the brew button is clicked", async () => {
-    const wrapper = mountDialog(macosBrewOptions());
+  it("macOS: emits install when the install button is clicked", async () => {
+    const wrapper = mountDialog(macosOptions());
     const btn = document.body.querySelector(
-      '[data-testid="brew-install-btn"]',
+      '[data-testid="install-btn"]',
     ) as HTMLElement;
     expect(btn).not.toBeNull();
     btn.click();
@@ -91,15 +91,53 @@ describe("BoincInstallDialog", () => {
     expect(wrapper.emitted("install")).toBeTruthy();
   });
 
-  it("macOS+brew: brew button is disabled while installing", () => {
-    mountDialog(macosBrewOptions(), true);
+  it("macOS: install button is disabled while installing", () => {
+    mountDialog(macosOptions(), true);
     const btn = document.body.querySelector(
-      '[data-testid="brew-install-btn"]',
+      '[data-testid="install-btn"]',
     ) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(
-      document.body.querySelector('[data-testid="brew-progress"]'),
+      document.body.querySelector('[data-testid="install-progress"]'),
     ).not.toBeNull();
+  });
+
+  it("macOS: explains the per-user install and offers the official installer", async () => {
+    const wrapper = mountDialog(macosOptions());
+    const lead = document.body.querySelector('[data-testid="macos-lead"]');
+    expect(lead?.textContent).toContain("onboarding.install.macosLead");
+
+    const link = document.body.querySelector(
+      '[data-testid="official-installer-link"]',
+    ) as HTMLElement;
+    link.click();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted("openOfficialInstaller")?.[0]).toEqual([
+      DOWNLOAD_URL,
+    ]);
+    // `openUrl` closes the onboarding; looking at the installer must not.
+    expect(wrapper.emitted("openUrl")).toBeUndefined();
+  });
+
+  it("macOS: disables the official installer link while installing", () => {
+    mountDialog(macosOptions(), true);
+    const link = document.body.querySelector(
+      '[data-testid="official-installer-link"]',
+    ) as HTMLButtonElement;
+    expect(link.disabled).toBe(true);
+  });
+
+  it("macOS: keeps Skip ahead of the official installer link in focus order", () => {
+    mountDialog(macosOptions());
+    const focusable = [...document.body.querySelectorAll("button")].map(
+      (button) => button.dataset.testid,
+    );
+    expect(focusable).toEqual([
+      "skip-btn",
+      "install-btn",
+      "official-installer-link",
+    ]);
   });
 
   it("Linux+apt: emits copyCommand with the apt command", async () => {
@@ -133,7 +171,7 @@ describe("BoincInstallDialog", () => {
 
   it("emits skip on Escape", async () => {
     const wrapper = mount(BoincInstallDialog, {
-      props: { open: false, options: macosBrewOptions(), installing: false },
+      props: { open: false, options: macosOptions(), installing: false },
       global: { mocks: { $t: (k: string) => k } },
     });
     mountedWrappers.push(wrapper);
@@ -145,7 +183,7 @@ describe("BoincInstallDialog", () => {
   });
 
   it("emits skip when the Skip button is clicked", async () => {
-    const wrapper = mountDialog(macosBrewOptions());
+    const wrapper = mountDialog(macosOptions());
     const btn = document.body.querySelector(
       '[data-testid="skip-btn"]',
     ) as HTMLElement;
@@ -154,8 +192,8 @@ describe("BoincInstallDialog", () => {
     expect(wrapper.emitted("skip")).toBeTruthy();
   });
 
-  it("Skip is disabled while installing (prevents racing brew)", () => {
-    mountDialog(macosBrewOptions(), true);
+  it("Skip is disabled while installing (prevents racing the install)", () => {
+    mountDialog(macosOptions(), true);
     const btn = document.body.querySelector(
       '[data-testid="skip-btn"]',
     ) as HTMLButtonElement;

@@ -19,7 +19,8 @@ import AccountManagerWizard from "./components/AccountManagerWizard.vue";
 import Tooltip from "./components/Tooltip.vue";
 import { useWindowState } from "./composables/useWindowState";
 import { useUpdateCheck } from "./composables/useUpdateCheck";
-import { getOS, defaultDataDir } from "./composables/usePlatform";
+import { resolveLocalDataDir } from "./composables/usePlatform";
+import { useInstallOnboardingBus } from "./composables/useInstallOnboardingBus";
 import { notifyConnectionLost } from "./composables/useNotifications";
 import { useTasksStore } from "./stores/tasks";
 import { useProjectsStore } from "./stores/projects";
@@ -159,7 +160,7 @@ function startAllPolling() {
 }
 
 async function autoConnect() {
-  const dataDir = defaultDataDir(await getOS());
+  const dataDir = await resolveLocalDataDir();
   loadingStatus.value = t("app.loading.connectingLocal");
   await connection.connectToLocal(dataDir);
 
@@ -199,18 +200,22 @@ async function autoConnect() {
   initializing.value = false;
   if (autoConnectCancelled) return;
 
-  const recovered = await runInstallOnboardingIfNeeded(dataDir);
+  const recovered = await runInstallOnboardingIfNeeded();
   if (autoConnectCancelled) return;
 
   if (recovered) {
-    startAllPolling();
-    router.push("/tasks");
-    await runOnboardingIfNeeded();
+    await openTasksAfterInstall();
     invoke("cleanup_old_binary").catch(() => {});
     return;
   }
 
   router.replace("/");
+}
+
+async function openTasksAfterInstall() {
+  startAllPolling();
+  router.push("/tasks");
+  await runOnboardingIfNeeded();
 }
 
 // Tauri v2 rejects a command with either `Error: <msg>` or a named
@@ -230,7 +235,7 @@ const showInstallDialog = ref(false);
 const installing = ref(false);
 let installResolver: ((choice: InstallChoice) => void) | null = null;
 
-async function runInstallOnboardingIfNeeded(dataDir: string): Promise<boolean> {
+async function runInstallOnboardingIfNeeded(): Promise<boolean> {
   if (managerSettingsStore.settings.installOnboardingCompleted) return false;
 
   let opts: BoincInstallOptions | undefined;
@@ -261,42 +266,50 @@ async function runInstallOnboardingIfNeeded(dataDir: string): Promise<boolean> {
   if (choice !== "install-succeeded") return false;
 
   try {
-    await connection.connectToLocal(dataDir);
+    // The install put BOINC's data directory in the user's home, so the
+    // directory resolved at startup no longer applies.
+    await connection.connectToLocal(await resolveLocalDataDir());
   } catch {
     return false;
   }
   return connection.state === CONNECTION_STATE.CONNECTED;
 }
 
-async function handleInstallBrew() {
-  const dataDir = defaultDataDir(await getOS());
+async function handleInstallClient() {
+  if (installing.value) return;
   installing.value = true;
   try {
-    await invoke("install_boinc_via_brew");
-    try {
-      await startBoincClient(dataDir);
-    } catch (err) {
-      const msg = errMessage(err).slice(0, 200);
-      toastStore.show(
-        msg || t("onboarding.install.brewError"),
-        "error",
-        8000,
-      );
-      installResolver?.("skip");
-      return;
-    }
-    installResolver?.("install-succeeded");
-  } catch (err) {
-    const msg = errMessage(err).slice(0, 200);
-    toastStore.show(
-      msg || t("onboarding.install.brewError"),
-      "error",
-      8000,
-    );
-    installResolver?.("skip");
+    const choice = await installAndStartClient();
+    if (choice) installResolver?.(choice);
   } finally {
     installing.value = false;
   }
+}
+
+/** Resolves to the onboarding outcome, or null to keep the dialog open for a retry. */
+async function installAndStartClient(): Promise<InstallChoice | null> {
+  try {
+    await invoke("install_boinc_client");
+  } catch (err) {
+    // BOINC is still missing: closing the dialog here would mark the
+    // onboarding as completed and strand the user on a ConnectView that can
+    // never connect.
+    showInstallError(err);
+    return null;
+  }
+
+  try {
+    await startBoincClient(await resolveLocalDataDir());
+    return "install-succeeded";
+  } catch (err) {
+    showInstallError(err);
+    return "skip";
+  }
+}
+
+function showInstallError(err: unknown) {
+  const message = errMessage(err).slice(0, 200);
+  toastStore.show(message || t("onboarding.install.macosError"), "error", 8000);
 }
 
 async function handleCopyCommand(cmd: string) {
@@ -309,15 +322,38 @@ async function handleCopyCommand(cmd: string) {
   }
 }
 
-async function handleOpenUrl(url: string) {
+async function openExternalUrl(url: string) {
   try {
     const { openUrl } = await import("@tauri-apps/plugin-opener");
     await openUrl(url);
   } catch {
     window.open(url, "_blank");
   }
+}
+
+async function handleOpenUrl(url: string) {
+  await openExternalUrl(url);
   installResolver?.("skip");
 }
+
+// ConnectView asks for the install dialog again, e.g. after an earlier Skip
+// — which must not hide the dialog from someone who now wants it.
+async function handleInstallRequested() {
+  if (showInstallDialog.value) return;
+  managerSettingsStore.settings.installOnboardingCompleted = false;
+  const recovered = await runInstallOnboardingIfNeeded();
+  if (recovered) {
+    await openTasksAfterInstall();
+    return;
+  }
+  // BOINC may be installed by now even though connecting failed.
+  installOnboardingBus.emit("finished");
+}
+
+const installOnboardingBus = useInstallOnboardingBus();
+installOnboardingBus.on((event) => {
+  if (event === "requested") handleInstallRequested();
+});
 
 function handleSkipInstall() {
   installResolver?.("skip");
@@ -824,10 +860,11 @@ watch(
       :open="showInstallDialog"
       :options="installOptions"
       :installing="installing"
-      @install="handleInstallBrew"
+      @install="handleInstallClient"
       @skip="handleSkipInstall"
       @copy-command="handleCopyCommand"
       @open-url="handleOpenUrl"
+      @open-official-installer="openExternalUrl"
     />
     <ToastContainer />
   </div>
