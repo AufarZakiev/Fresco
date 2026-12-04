@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="182 187 660 660" width="660" height="660">
+  <defs>
+    <mask id="tray-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <path d="M512 205C552 325 742 455 742 600A230 230 0 0 1 282 600C282 455 472 325 512 205Z" fill="#FFFFFF"/>
+      <g fill="none" stroke="#000000" stroke-opacity="1.0" stroke-width="42" stroke-linecap="round"><line x1="376.1" y1="627.7" x2="624.7" y2="528.0"/><line x1="624.7" y1="528.0" x2="570.8" y2="728.9"/><line x1="570.8" y1="728.9" x2="376.1" y2="627.7"/></g>
+      <g fill="#000000"><circle cx="376.1" cy="627.7" r="52"/><circle cx="624.7" cy="528.0" r="52"/><circle cx="570.8" cy="728.9" r="52"/></g>
+    </mask>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" fill="#FFFFFF" mask="url(#tray-cut)"/>
+</svg>

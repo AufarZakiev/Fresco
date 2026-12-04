@@ -1,145 +1,203 @@
 """
-Generate all Fresco icon files from a source PNG.
+Generate all Fresco icon files from the masters in src-tauri/icons/source/.
 
-Usage: python scripts/generate-icons.py <source.png>
-Output: src-tauri/icons/
+The app icon comes in three optical sizes of one design, because a single downscaled
+image turns the thin facet lines into gray noise at 16–32 px:
+  icon-s  up to 40 px: broad facets, thick network, no fine mesh
+  icon-m  up to 200 px: simplified mesh
+  icon-l  larger sizes: full detail
+Each output size takes the master that covers it. Retina screens read the @2x entries
+of the .icns, so a 16 pt slot on Retina gets the 32 px image drawn from icon-s.
+
+The PNG masters are 1024x1024 renders of the SVGs next to them. After editing an SVG,
+render it again to a 1024x1024 PNG with any SVG renderer (Inkscape, rsvg-convert, a browser).
+
+Usage: python scripts/generate-icons.py
+Output: src-tauri/icons/, public/, docs/
 """
 
-import struct
 import io
-import sys
+import struct
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-ICONS_DIR = Path(__file__).parent.parent / "src-tauri" / "icons"
+ROOT_DIR = Path(__file__).parent.parent
+ICONS_DIR = ROOT_DIR / "src-tauri" / "icons"
+SOURCE_DIR = ICONS_DIR / "source"
 MASTER_SIZE = 1024
-PADDING_RATIO = 0.08  # 8% padding on each side
+
+SMALL_MAX_PX = 40
+MEDIUM_MAX_PX = 200
+
+APP_ICON_SIZE = 512
+# On Windows Tauri takes the first .ico entry as the default window icon, so 32 px goes
+# first, as `tauri icon` writes it. Pillow always sorts the entries, hence the own writer.
+ICO_SIZES = [32, 16, 24, 48, 64, 128, 256]
+ICO_HEADER = struct.Struct("<HHH")
+ICO_ENTRY = struct.Struct("<BBBBHHII")
+ICO_TYPE_ICON = 1
+ICO_BITS_PER_PIXEL = 32
+ICO_MAX_DIMENSION = 256
+BUNDLE_PNGS = {"32x32.png": 32, "64x64.png": 64, "128x128.png": 128, "128x128@2x.png": 256}
+WINDOWS_SQUARE_SIZES = [30, 44, 71, 89, 107, 142, 150, 284, 310]
+STORE_LOGO_SIZE = 50
+
+TRAY_SIZE = 256
+BLACK = (0, 0, 0)
+WHITE = (255, 255, 255)
+
+# macOS reads 16 and 32 px at 1x only from the legacy RGB + mask pairs, not from PNG
+# entries, so those two sizes use is32/s8mk and il32/l8mk, as iconutil does.
+ICNS_LEGACY_TYPES = {
+    16: (b"is32", b"s8mk"),
+    32: (b"il32", b"l8mk"),
+}
+# OSType → pixel size of a PNG entry. ic11–ic14 are the @2x images for 16, 32, 128 and 256 pt.
+ICNS_PNG_TYPES = {
+    b"ic11": 32,
+    b"ic12": 64,
+    b"ic07": 128,
+    b"ic13": 256,
+    b"ic08": 256,
+    b"ic14": 512,
+    b"ic09": 512,
+    b"ic10": 1024,
+}
+ICNS_MAX_LITERAL_RUN = 128
 
 
-def crop_and_center(src: Image.Image, target_size: int) -> Image.Image:
-    """Crop to content, add padding, center in a square canvas."""
-    arr = np.array(src.convert("RGBA"))
-
-    # Find content bounding box via alpha
-    has_content = arr[:, :, 3] > 10
-    rows = np.any(has_content, axis=1)
-    cols = np.any(has_content, axis=0)
-    rmin, rmax = np.where(rows)[0][[0, -1]]
-    cmin, cmax = np.where(cols)[0][[0, -1]]
-
-    # Crop to content
-    cropped = src.crop((cmin, rmin, cmax + 1, rmax + 1))
-    cw, ch = cropped.size
-
-    # Fit into square with padding
-    usable = int(target_size * (1 - 2 * PADDING_RATIO))
-    scale = min(usable / cw, usable / ch)
-    new_w = int(cw * scale)
-    new_h = int(ch * scale)
-    resized = cropped.resize((new_w, new_h), Image.LANCZOS)
-
-    # Center on transparent canvas
-    canvas = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
-    offset_x = (target_size - new_w) // 2
-    offset_y = (target_size - new_h) // 2
-    canvas.paste(resized, (offset_x, offset_y), resized)
-    return canvas
+def load_master(name: str) -> Image.Image:
+    image = Image.open(SOURCE_DIR / name).convert("RGBA")
+    if image.size != (MASTER_SIZE, MASTER_SIZE):
+        raise ValueError(f"{name} must be {MASTER_SIZE}x{MASTER_SIZE}, got {image.size}")
+    return image
 
 
-def build_ico(master: Image.Image, sizes: list[int]) -> bytes:
-    """Build .ico using Pillow — pass one image, let Pillow resize internally."""
+def pick_master(masters: dict[str, Image.Image], size: int) -> Image.Image:
+    if size <= SMALL_MAX_PX:
+        return masters["small"]
+    if size <= MEDIUM_MAX_PX:
+        return masters["medium"]
+    return masters["large"]
+
+
+def render_icon(masters: dict[str, Image.Image], size: int) -> Image.Image:
+    master = pick_master(masters, size)
+    if size == master.width:
+        return master.copy()
+    return master.resize((size, size), Image.LANCZOS)
+
+
+def ico_dimension(size: int) -> int:
+    """An .ico entry stores 256 px as 0, because the field is one byte."""
+    return 0 if size == ICO_MAX_DIMENSION else size
+
+
+def build_ico(masters: dict[str, Image.Image]) -> bytes:
+    """Build an .ico file with one PNG entry per size, in ICO_SIZES order."""
+    images = [encode_png(render_icon(masters, size)) for size in ICO_SIZES]
+    offset = ICO_HEADER.size + ICO_ENTRY.size * len(images)
+    entries = []
+    for size, image in zip(ICO_SIZES, images):
+        dimension = ico_dimension(size)
+        entries.append(ICO_ENTRY.pack(dimension, dimension, 0, 0, 0, ICO_BITS_PER_PIXEL, len(image), offset))
+        offset += len(image)
+    header = ICO_HEADER.pack(0, ICO_TYPE_ICON, len(images))
+    return header + b"".join(entries) + b"".join(images)
+
+
+def encode_png(image: Image.Image) -> bytes:
     buf = io.BytesIO()
-    master.save(buf, format="ICO", sizes=[(sz, sz) for sz in sizes])
+    image.save(buf, format="PNG")
     return buf.getvalue()
 
 
-ICNS_TYPES = {
-    16: b"icp4",
-    32: b"icp5",
-    64: b"icp6",
-    128: b"ic07",
-    256: b"ic08",
-    512: b"ic09",
-    1024: b"ic10",
-}
+def encode_icns_channel(channel: bytes) -> bytes:
+    """ICNS run-length format written as literal runs only: a byte n-1, then n raw bytes."""
+    encoded = bytearray()
+    for start in range(0, len(channel), ICNS_MAX_LITERAL_RUN):
+        run = channel[start : start + ICNS_MAX_LITERAL_RUN]
+        encoded.append(len(run) - 1)
+        encoded.extend(run)
+    return bytes(encoded)
 
 
-def build_icns(master: Image.Image) -> bytes:
-    """Build a minimal .icns file with PNG entries."""
+def icns_entry(ostype: bytes, data: bytes) -> bytes:
+    return struct.pack(">4sI", ostype, 8 + len(data)) + data
+
+
+def legacy_icns_entries(image: Image.Image, color_type: bytes, mask_type: bytes) -> list[bytes]:
+    pixels = np.array(image)
+    color = b"".join(encode_icns_channel(pixels[:, :, channel].tobytes()) for channel in range(3))
+    mask = pixels[:, :, 3].tobytes()
+    return [icns_entry(color_type, color), icns_entry(mask_type, mask)]
+
+
+def build_icns(masters: dict[str, Image.Image]) -> bytes:
     entries = []
-    for px_size, ostype in ICNS_TYPES.items():
-        img = (
-            master.resize((px_size, px_size), Image.LANCZOS)
-            if px_size != master.width
-            else master.copy()
-        )
-        png_buf = io.BytesIO()
-        img.save(png_buf, format="PNG")
-        png_data = png_buf.getvalue()
-        entry_len = 8 + len(png_data)
-        entries.append(struct.pack(">4sI", ostype, entry_len) + png_data)
+    for px_size, (color_type, mask_type) in ICNS_LEGACY_TYPES.items():
+        entries.extend(legacy_icns_entries(render_icon(masters, px_size), color_type, mask_type))
+    for ostype, px_size in ICNS_PNG_TYPES.items():
+        entries.append(icns_entry(ostype, encode_png(render_icon(masters, px_size))))
 
     body = b"".join(entries)
     header = struct.pack(">4sI", b"icns", 8 + len(body))
     return header + body
 
 
-def make_tray_icon(master: Image.Image, size: int) -> Image.Image:
-    """White silhouette from the master (threshold alpha → white)."""
-    img = master.resize((size, size), Image.LANCZOS).convert("RGBA")
-    arr = np.array(img)
-    # Where there's content (alpha > 30), make it white; rest stays transparent
-    mask = arr[:, :, 3] > 30
-    result = np.zeros_like(arr)
-    result[mask] = [255, 255, 255, 255]
-    return Image.fromarray(result)
+def make_tray_icon(glyph: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+    """Paint the glyph one solid color, keeping its antialiased edges."""
+    pixels = np.array(glyph.resize((TRAY_SIZE, TRAY_SIZE), Image.LANCZOS))
+    pixels[:, :, :3] = color
+    return Image.fromarray(pixels)
+
+
+def save(image: Image.Image, path: Path) -> None:
+    image.save(path)
+    print(f"  {path.relative_to(ROOT_DIR)}")
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python scripts/generate-icons.py <source.png>")
-        sys.exit(1)
+    masters = {
+        "small": load_master("icon-s.png"),
+        "medium": load_master("icon-m.png"),
+        "large": load_master("icon-l.png"),
+    }
+    tray_glyph = load_master("tray.png")
+    print(f"Masters: {SOURCE_DIR.relative_to(ROOT_DIR)}")
 
-    source_path = sys.argv[1]
-    print(f"Source: {source_path}")
+    # The tile icon reads on light and dark backgrounds alike, so the dark-theme files
+    # get the same image.
+    app_icon = render_icon(masters, APP_ICON_SIZE)
+    for path in (
+        ICONS_DIR / "icon.png",
+        ICONS_DIR / "icon-dark.png",
+        ROOT_DIR / "public" / "icon.png",
+        ROOT_DIR / "public" / "icon-dark.png",
+        ROOT_DIR / "docs" / "icon.png",
+    ):
+        save(app_icon, path)
 
-    src = Image.open(source_path).convert("RGBA")
-    master = crop_and_center(src, MASTER_SIZE)
-    print(f"Master: {MASTER_SIZE}x{MASTER_SIZE}")
+    (ICONS_DIR / "icon.ico").write_bytes(build_ico(masters))
+    print("  src-tauri/icons/icon.ico")
 
-    # icon.png (512x512)
-    master.resize((512, 512), Image.LANCZOS).save(ICONS_DIR / "icon.png")
-    print("  icon.png")
+    (ICONS_DIR / "icon.icns").write_bytes(build_icns(masters))
+    print("  src-tauri/icons/icon.icns")
 
-    # icon.ico
-    ico_sizes = [16, 24, 32, 48, 64, 128, 256]
-    (ICONS_DIR / "icon.ico").write_bytes(build_ico(master, ico_sizes))
-    print("  icon.ico")
+    for name, px in BUNDLE_PNGS.items():
+        save(render_icon(masters, px), ICONS_DIR / name)
 
-    # icon.icns
-    (ICONS_DIR / "icon.icns").write_bytes(build_icns(master))
-    print("  icon.icns")
+    for size in WINDOWS_SQUARE_SIZES:
+        save(render_icon(masters, size), ICONS_DIR / f"Square{size}x{size}Logo.png")
 
-    # Standard sizes
-    for name, px in {"32x32.png": 32, "64x64.png": 64, "128x128.png": 128, "128x128@2x.png": 256}.items():
-        master.resize((px, px), Image.LANCZOS).save(ICONS_DIR / name)
-        print(f"  {name}")
+    save(render_icon(masters, STORE_LOGO_SIZE), ICONS_DIR / "StoreLogo.png")
 
-    # Windows Square logos
-    for sz in [30, 44, 71, 89, 107, 142, 150, 284, 310]:
-        name = f"Square{sz}x{sz}Logo.png"
-        master.resize((sz, sz), Image.LANCZOS).save(ICONS_DIR / name)
-        print(f"  {name}")
-
-    # StoreLogo
-    master.resize((50, 50), Image.LANCZOS).save(ICONS_DIR / "StoreLogo.png")
-    print("  StoreLogo.png")
-
-    # Tray icon (white silhouette)
-    make_tray_icon(master, 64).save(ICONS_DIR / "tray-icon.png")
-    print("  tray-icon.png")
+    # macOS uses tray-icon.png as a template image and tints it itself.
+    save(make_tray_icon(tray_glyph, BLACK), ICONS_DIR / "tray-icon.png")
+    save(make_tray_icon(tray_glyph, BLACK), ICONS_DIR / "tray-icon-light.png")
+    save(make_tray_icon(tray_glyph, WHITE), ICONS_DIR / "tray-icon-dark.png")
 
     print("Done!")
 
