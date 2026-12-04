@@ -59,6 +59,9 @@ const PM_COMMANDS: Record<string, string> = {
 };
 
 const isMacos = computed(() => props.options.platform === "macos");
+const isWindows = computed(() => props.options.platform === "windows");
+// On macOS and Windows Fresco installs BOINC itself.
+const canInstall = computed(() => isMacos.value || isWindows.value);
 
 const linuxPMs = computed(() =>
   props.options.platform === "linux"
@@ -124,18 +127,14 @@ function handleOverlayClick() {
           <p>{{ $t("onboarding.install.lead") }}</p>
 
           <!-- macOS: Fresco installs a per-user client itself -->
-          <template v-if="isMacos">
-            <p class="explanation" data-testid="macos-lead">
-              {{ $t("onboarding.install.macosLead") }}
-            </p>
-            <p
-              v-if="installing"
-              class="install-progress"
-              data-testid="install-progress"
-            >
-              {{ $t("onboarding.install.macosInProgress") }}
-            </p>
-          </template>
+          <p v-if="isMacos" class="explanation" data-testid="macos-lead">
+            {{ $t("onboarding.install.macosLead") }}
+          </p>
+
+          <!-- Windows: Fresco runs the official installer without BOINC Manager -->
+          <p v-else-if="isWindows" class="explanation" data-testid="windows-lead">
+            {{ $t("onboarding.install.windowsLead") }}
+          </p>
 
           <!-- Linux -->
           <template v-else-if="options.platform === 'linux'">
@@ -182,15 +181,19 @@ function handleOverlayClick() {
             </p>
           </template>
 
-          <!-- Windows -->
-          <template v-else>
-            <p class="explanation">
-              {{ $t("onboarding.install.windowsLead") }}
-            </p>
-            <p class="manual-note">
-              {{ $t("onboarding.install.windowsManagerNote") }}
-            </p>
-          </template>
+          <p
+            v-if="installing"
+            class="install-progress"
+            data-testid="install-progress"
+          >
+            {{
+              $t(
+                isWindows
+                  ? "onboarding.install.windowsInProgress"
+                  : "onboarding.install.installInProgress",
+              )
+            }}
+          </p>
         </div>
 
         <div class="onboarding-footer">
@@ -204,7 +207,7 @@ function handleOverlayClick() {
           </button>
 
           <button
-            v-if="isMacos"
+            v-if="canInstall"
             class="btn btn-primary"
             data-testid="install-btn"
             :disabled="installing"
@@ -212,13 +215,13 @@ function handleOverlayClick() {
           >
             {{
               installing
-                ? $t("onboarding.install.macosInProgress")
-                : $t("onboarding.install.macosAction")
+                ? $t("onboarding.install.installInProgress")
+                : $t("onboarding.install.installAction")
             }}
           </button>
 
           <button
-            v-else-if="options.platform === 'windows' || (options.platform === 'linux' && !primaryCommand)"
+            v-else-if="options.platform === 'linux' && !primaryCommand"
             class="btn btn-primary"
             data-testid="download-btn"
             @click="handleDownloadClick"
@@ -228,7 +231,7 @@ function handleOverlayClick() {
         </div>
 
         <!-- Below the buttons so that Skip, not this link, gets the initial focus. -->
-        <div v-if="isMacos" class="onboarding-alternative">
+        <div v-if="canInstall" class="onboarding-alternative">
           <button
             class="btn-link"
             type="button"
@@ -236,7 +239,13 @@ function handleOverlayClick() {
             :disabled="installing"
             @click="handleOfficialInstallerClick"
           >
-            {{ $t("onboarding.install.macosOfficialInstaller") }}
+            {{
+              $t(
+                isWindows
+                  ? "onboarding.install.windowsOfficialInstaller"
+                  : "onboarding.install.macosOfficialInstaller",
+              )
+            }}
           </button>
         </div>
       </div>
@@ -292,14 +301,6 @@ function handleOverlayClick() {
 .explanation {
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
-}
-
-.manual-note {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  padding: var(--space-sm);
-  background: var(--color-bg-secondary, rgba(0, 0, 0, 0.04));
-  border-radius: var(--radius-sm);
 }
 
 .install-progress {

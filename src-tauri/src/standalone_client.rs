@@ -30,9 +30,7 @@ const DMG_PAYLOAD_DIR: &str = "move_to_boinc_dir";
 #[cfg(target_os = "macos")]
 const STAGING_DIR_NAME: &str = ".fresco-client-install";
 #[cfg(target_os = "macos")]
-const CLIENT_DOWNLOAD_TIMEOUT_SECS: u64 = 300;
-#[cfg(target_os = "macos")]
-const SHASUM_EXE: &str = "/usr/bin/shasum";
+const CLIENT_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn user_data_dir_in(home: &Path) -> PathBuf {
     home.join(USER_DATA_DIR_IN_HOME)
@@ -66,7 +64,8 @@ pub(crate) fn launch_args(exe: &Path) -> &'static [&'static str] {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+// Windows has its own installer (`windows_installer`).
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) async fn install() -> Result<(), String> {
     Err("macOS-only".to_string())
 }
@@ -90,14 +89,13 @@ pub(crate) async fn install() -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 async fn download_and_install(dmg: &Path, data_dir: &Path) -> Result<(), String> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(CLIENT_DOWNLOAD_TIMEOUT_SECS),
-        crate::updater::download_file_to(CLIENT_DMG_URL, dmg),
+    let dmg_bytes = crate::verified_download::download(
+        CLIENT_DMG_URL,
+        CLIENT_DMG_SHA256,
+        CLIENT_DOWNLOAD_TIMEOUT,
     )
-    .await
-    .map_err(|_| format!("BOINC download timed out after {CLIENT_DOWNLOAD_TIMEOUT_SECS}s"))??;
-
-    verify_sha256(dmg, CLIENT_DMG_SHA256)?;
+    .await?;
+    std::fs::write(dmg, dmg_bytes).map_err(|e| format!("Failed to save the BOINC download: {e}"))?;
 
     let mount = crate::updater::hdiutil_attach(dmg)?;
     let copy_result = copy_payload(&Path::new(&mount).join(DMG_PAYLOAD_DIR), data_dir);
@@ -153,35 +151,6 @@ fn replace_entry(source: &Path, destination: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to install {}: {e}", destination.display()))
 }
 
-#[cfg(target_os = "macos")]
-fn verify_sha256(file: &Path, expected_digest: &str) -> Result<(), String> {
-    let output = std::process::Command::new(SHASUM_EXE)
-        .args(["-a", "256"])
-        .arg(file)
-        .output()
-        .map_err(|e| format!("Failed to run shasum: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "shasum failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let actual_digest = parse_shasum_digest(&stdout)
-        .ok_or_else(|| "Could not read the checksum of the BOINC download".to_string())?;
-    if !actual_digest.eq_ignore_ascii_case(expected_digest) {
-        return Err("The BOINC download failed its integrity check".to_string());
-    }
-    Ok(())
-}
-
-/// `shasum` prints `<digest>  <path>`.
-#[cfg(target_os = "macos")]
-fn parse_shasum_digest(shasum_stdout: &str) -> Option<&str> {
-    shasum_stdout.split_whitespace().next()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,7 +169,7 @@ mod tests {
         assert!(launch_args(system_client).is_empty());
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     #[tokio::test]
     async fn install_errors_on_non_macos() {
         assert_eq!(install().await.unwrap_err(), "macOS-only");
@@ -210,9 +179,6 @@ mod tests {
     mod macos {
         use super::*;
 
-        // SHA-256 of an empty file.
-        const EMPTY_FILE_SHA256: &str =
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         const SWITCHER_DIR: &str = "switcher";
 
         fn create_payload() -> tempfile::TempDir {
@@ -228,28 +194,6 @@ mod tests {
             let client = client_exe().unwrap();
             assert!(is_standalone_client(&client));
             assert_eq!(launch_args(&client), [INSECURE_FLAG]);
-        }
-
-        #[test]
-        fn parse_shasum_digest_takes_the_first_column() {
-            let stdout = format!("{EMPTY_FILE_SHA256}  /tmp/fresco_boinc_client.dmg\n");
-            assert_eq!(parse_shasum_digest(&stdout), Some(EMPTY_FILE_SHA256));
-        }
-
-        #[test]
-        fn verify_sha256_accepts_a_matching_file() {
-            let file = tempfile::NamedTempFile::new().unwrap();
-            assert_eq!(verify_sha256(file.path(), EMPTY_FILE_SHA256), Ok(()));
-        }
-
-        #[test]
-        fn verify_sha256_rejects_a_tampered_file() {
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), "tampered").unwrap();
-            assert_eq!(
-                verify_sha256(file.path(), EMPTY_FILE_SHA256).unwrap_err(),
-                "The BOINC download failed its integrity check"
-            );
         }
 
         #[test]

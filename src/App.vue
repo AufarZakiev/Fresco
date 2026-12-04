@@ -266,8 +266,8 @@ async function runInstallOnboardingIfNeeded(): Promise<boolean> {
   if (choice !== "install-succeeded") return false;
 
   try {
-    // The install put BOINC's data directory in the user's home, so the
-    // directory resolved at startup no longer applies.
+    // On macOS the install puts BOINC's data directory in the user's home,
+    // so the directory resolved at startup may no longer apply.
     await connection.connectToLocal(await resolveLocalDataDir());
   } catch {
     return false;
@@ -309,7 +309,7 @@ async function installAndStartClient(): Promise<InstallChoice | null> {
 
 function showInstallError(err: unknown) {
   const message = errMessage(err).slice(0, 200);
-  toastStore.show(message || t("onboarding.install.macosError"), "error", 8000);
+  toastStore.show(message || t("onboarding.install.installError"), "error", 8000);
 }
 
 async function handleCopyCommand(cmd: string) {

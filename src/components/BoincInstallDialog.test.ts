@@ -30,6 +30,15 @@ function linuxAptOptions(): BoincInstallOptions {
   };
 }
 
+function linuxWithoutPackageManagerOptions(): BoincInstallOptions {
+  return {
+    boinc_present: false,
+    platform: "linux",
+    package_managers: [],
+    official_download_url: DOWNLOAD_URL,
+  };
+}
+
 function windowsOptions(): BoincInstallOptions {
   return {
     boinc_present: false,
@@ -98,8 +107,9 @@ describe("BoincInstallDialog", () => {
     ) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(
-      document.body.querySelector('[data-testid="install-progress"]'),
-    ).not.toBeNull();
+      document.body.querySelector('[data-testid="install-progress"]')
+        ?.textContent,
+    ).toContain("onboarding.install.installInProgress");
   });
 
   it("macOS: explains the per-user install and offers the official installer", async () => {
@@ -156,17 +166,63 @@ describe("BoincInstallDialog", () => {
     expect(emitted?.[0]).toEqual(["sudo apt install boinc-client"]);
   });
 
-  it("Windows: emits openUrl with the download URL", async () => {
-    const wrapper = mountDialog(windowsOptions());
+  it("Linux without a package manager: emits openUrl with the download URL", async () => {
+    const wrapper = mountDialog(linuxWithoutPackageManagerOptions());
     const btn = document.body.querySelector(
       '[data-testid="download-btn"]',
     ) as HTMLElement;
-    expect(btn).not.toBeNull();
     btn.click();
     await wrapper.vm.$nextTick();
-    const emitted = wrapper.emitted("openUrl");
-    expect(emitted).toBeTruthy();
-    expect(emitted?.[0]).toEqual([DOWNLOAD_URL]);
+    expect(wrapper.emitted("openUrl")?.[0]).toEqual([DOWNLOAD_URL]);
+    expect(
+      document.body.querySelector('[data-testid="install-btn"]'),
+    ).toBeNull();
+  });
+
+  it("Windows: installs BOINC itself instead of sending the user to the website", async () => {
+    const wrapper = mountDialog(windowsOptions());
+    const lead = document.body.querySelector('[data-testid="windows-lead"]');
+    expect(lead?.textContent).toContain("onboarding.install.windowsLead");
+    expect(
+      document.body.querySelector('[data-testid="download-btn"]'),
+    ).toBeNull();
+
+    const btn = document.body.querySelector(
+      '[data-testid="install-btn"]',
+    ) as HTMLElement;
+    expect(btn.textContent).toContain("onboarding.install.installAction");
+    btn.click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("install")).toBeTruthy();
+  });
+
+  it("Windows: tells the user to expect the administrator prompt while installing", () => {
+    mountDialog(windowsOptions(), true);
+    const btn = document.body.querySelector(
+      '[data-testid="install-btn"]',
+    ) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(
+      document.body.querySelector('[data-testid="install-progress"]')
+        ?.textContent,
+    ).toContain("onboarding.install.windowsInProgress");
+  });
+
+  it("Windows: offers the official installer without closing the onboarding", async () => {
+    const wrapper = mountDialog(windowsOptions());
+    const link = document.body.querySelector(
+      '[data-testid="official-installer-link"]',
+    ) as HTMLElement;
+    expect(link.textContent).toContain(
+      "onboarding.install.windowsOfficialInstaller",
+    );
+    link.click();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted("openOfficialInstaller")?.[0]).toEqual([
+      DOWNLOAD_URL,
+    ]);
+    expect(wrapper.emitted("openUrl")).toBeUndefined();
   });
 
   it("emits skip on Escape", async () => {

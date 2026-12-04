@@ -463,26 +463,34 @@ describe("App", () => {
   });
 
   describe("BOINC install onboarding", () => {
-    const MACOS_INSTALL_OPTIONS = {
-      boinc_present: false,
-      platform: "macos",
-      package_managers: [],
-      official_download_url: "https://boinc.berkeley.edu/download.php",
-    };
+    type InstallingPlatform = "macos" | "windows";
+
     const USER_DATA_DIR = "/Users/alice/Library/Application Support/BOINC Data";
+    const WINDOWS_DATA_DIR = "C:\\ProgramData\\BOINC";
     const INSTALL_COMMAND = "install_boinc_client";
 
-    // The per-user data directory is only reported once the client is installed.
-    function mockBackend(installClient: () => Promise<void>) {
+    // On macOS the per-user data directory is only reported once the client
+    // is installed; on Windows BOINC always uses the platform default.
+    function mockBackend(
+      installClient: () => Promise<void>,
+      platform: InstallingPlatform = "macos",
+    ) {
       let isClientInstalled = false;
       vi.mocked(invoke).mockImplementation(async (command: string) => {
         switch (command) {
           case "get_platform":
-            return "macos";
+            return platform;
           case "detect_boinc_install_options":
-            return MACOS_INSTALL_OPTIONS;
+            return {
+              boinc_present: false,
+              platform,
+              package_managers: [],
+              official_download_url: "https://boinc.berkeley.edu/download.php",
+            };
           case "detect_boinc_data_dir":
-            return isClientInstalled ? USER_DATA_DIR : null;
+            return platform === "macos" && isClientInstalled
+              ? USER_DATA_DIR
+              : null;
           case INSTALL_COMMAND:
             await installClient();
             isClientInstalled = true;
@@ -562,22 +570,68 @@ describe("App", () => {
       wrapper.unmount();
     });
 
-    it("keeps the dialog open while the user looks at the official installer", async () => {
-      mockBackend(() => Promise.resolve());
-      const { wrapper } = await mountAppWithoutBoinc();
+    it("installs on Windows and connects to the system-wide data directory", async () => {
+      mockBackend(() => Promise.resolve(), "windows");
+      vi.mocked(startBoincClient)
+        .mockRejectedValueOnce(new Error("not installed"))
+        .mockResolvedValueOnce(undefined);
+      const { router, wrapper } = await mountAppWithoutBoinc();
 
-      const officialInstallerLink = document.body.querySelector(
-        '[data-testid="official-installer-link"]',
-      ) as HTMLButtonElement;
-      officialInstallerLink.click();
+      findInstallButton()?.click();
       await flushPromises();
 
-      expect(findInstallButton()).not.toBeNull();
+      expect(countInstallCalls()).toBe(1);
+      expect(findInstallButton()).toBeNull();
+      expect(startBoincClient).toHaveBeenLastCalledWith(WINDOWS_DATA_DIR);
+      expect(connectLocal).toHaveBeenLastCalledWith(WINDOWS_DATA_DIR);
+      expect(router.currentRoute.value.path).toBe("/tasks");
+      expect(
+        useManagerSettingsStore().settings.installOnboardingCompleted,
+      ).toBe(true);
+      wrapper.unmount();
+    });
+
+    it("keeps the dialog open on Windows when administrator permission is declined", async () => {
+      const declined =
+        "Administrator permission wasn't granted, so BOINC wasn't installed";
+      mockBackend(
+        vi.fn().mockRejectedValueOnce(new Error(declined)),
+        "windows",
+      );
+      const { wrapper } = await mountAppWithoutBoinc();
+
+      findInstallButton()?.click();
+      await flushPromises();
+
+      expect(findInstallButton()?.disabled).toBe(false);
       expect(
         useManagerSettingsStore().settings.installOnboardingCompleted,
       ).toBe(false);
+      expect(useToastStore().toasts.map((toast) => toast.message)).toEqual([
+        declined,
+      ]);
       wrapper.unmount();
     });
+
+    it.each<InstallingPlatform>(["macos", "windows"])(
+      "keeps the dialog open while the user looks at the official installer (%s)",
+      async (platform) => {
+        mockBackend(() => Promise.resolve(), platform);
+        const { wrapper } = await mountAppWithoutBoinc();
+
+        const officialInstallerLink = document.body.querySelector(
+          '[data-testid="official-installer-link"]',
+        ) as HTMLButtonElement;
+        officialInstallerLink.click();
+        await flushPromises();
+
+        expect(findInstallButton()).not.toBeNull();
+        expect(
+          useManagerSettingsStore().settings.installOnboardingCompleted,
+        ).toBe(false);
+        wrapper.unmount();
+      },
+    );
 
     it("offers the install again when ConnectView asks for it after a Skip", async () => {
       mockBackend(() => Promise.resolve());

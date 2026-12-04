@@ -1,7 +1,13 @@
+#[cfg(any(target_os = "windows", test))]
+mod pe_resource;
 mod rpc;
 mod standalone_client;
 mod tray;
 mod updater;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod verified_download;
+#[cfg(any(target_os = "windows", test))]
+mod windows_installer;
 
 use rpc::{
     AccountOut, AcctMgrInfo, AcctMgrRpcReply, CcConfig, CcState, CcStatus, ConnectionState, WorkunitApp,
@@ -954,13 +960,26 @@ fn detect_boinc_install_options() -> BoincInstallOptions {
 }
 
 #[tauri::command]
-async fn install_boinc_client() -> Result<(), String> {
+async fn install_boinc_client(window: tauri::WebviewWindow) -> Result<(), String> {
     // BOINC may have appeared since the dialog opened, e.g. through the
     // official installer the dialog links to.
-    if cfg!(target_os = "macos") && resolve_boinc_exe("").is_ok() {
+    if resolve_boinc_exe("").is_ok() {
         return Ok(());
     }
-    standalone_client::install().await
+
+    #[cfg(target_os = "windows")]
+    {
+        // The administrator prompt belongs to Fresco's window, so Windows
+        // shows it in front instead of flashing it in the taskbar.
+        let owner_window = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);
+        windows_installer::install(owner_window).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        standalone_client::install().await
+    }
 }
 
 #[tauri::command]
@@ -1635,13 +1654,6 @@ mod install_options_tests {
     fn install_options_macos_has_empty_pm_list() {
         let opts = detect_boinc_install_options();
         assert!(opts.package_managers.is_empty());
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[tokio::test]
-    async fn install_boinc_client_errors_on_non_macos() {
-        let err = install_boinc_client().await.unwrap_err();
-        assert_eq!(err, "macOS-only");
     }
 }
 

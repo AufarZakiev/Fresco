@@ -39,6 +39,9 @@ Vue Component → useRpc() → typedInvoke → Tauri IPC → Rust command → Rp
 | Tray | `tray.rs` | Системный трей: меню, иконки, snooze/resume |
 | Updater | `updater.rs` | Self-update: скачивание, подмена бинарника, перезапуск |
 | Standalone client | `standalone_client.rs` | macOS: установка официального консольного клиента BOINC в папку пользователя (без установщика и пароля), запуск с `--insecure` |
+| Windows installer | `windows_installer.rs` | Windows: установка BOINC из официального пакета Windows Installer через повышенный `msiexec`, без BOINC Manager (ADR-002) |
+| PE resources | `pe_resource.rs` | Извлечение ресурса из exe без загрузки: пакет `BOINC.msi` из загрузчика BOINC |
+| Verified download | `verified_download.rs` | Скачивание пакетов BOINC со сверкой закреплённого SHA-256 (macOS и Windows) |
 
 ## Потоки данных
 
