@@ -75,13 +75,14 @@ interface CommandMap {
   // BOINC client launcher
   start_boinc_client: { args: { dataDir: string; clientDir: string }; ret: void };
   detect_boinc_client_dir: { args: Record<string, never>; ret: string };
+  detect_boinc_data_dir: { args: Record<string, never>; ret: string | null };
 
   // BOINC install onboarding (first run, no binary)
   detect_boinc_install_options: {
     args: Record<string, never>;
     ret: BoincInstallOptions;
   };
-  install_boinc_via_brew: { args: Record<string, never>; ret: void };
+  install_boinc_client: { args: Record<string, never>; ret: void };
 
   // BOINC Manager takeover (onboarding)
   detect_boinc_manager_autostart: {
