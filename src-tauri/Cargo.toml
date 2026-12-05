@@ -30,9 +30,19 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tauri-plugin-process = "2"
 tauri-plugin-autostart = "2"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = "s"

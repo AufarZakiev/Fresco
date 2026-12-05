@@ -99,6 +99,8 @@ export function handleIpc(cmd: string, payload?: InvokeArgs): unknown {
       return "arm64";
     case "detect_boinc_client_dir":
       return "/Applications/BOINCManager.app/Contents/Resources";
+    case "detect_boinc_data_dir":
+      return null;
     case "download_update":
       return undefined;
 

@@ -27,8 +27,7 @@ vi.mock("../stores/connection", () => ({
 }));
 
 vi.mock("../composables/usePlatform", () => ({
-  getOS: vi.fn().mockResolvedValue("linux"),
-  defaultDataDir: (os: string) => `/data/${os}`,
+  resolveLocalDataDir: vi.fn().mockResolvedValue("/data/linux"),
 }));
 
 vi.mock("@vueuse/integrations/useFocusTrap", () => ({

@@ -8,6 +8,7 @@ import {
   defaultDataDir,
   defaultClientDir,
   detectClientDir,
+  detectDataDir,
   type OS,
 } from "../composables/usePlatform";
 import { useConnectionStore } from "../stores/connection";
@@ -21,6 +22,7 @@ import { useNoticesStore } from "../stores/notices";
 import { useDiskUsageStore } from "../stores/diskUsage";
 import { useRouter } from "vue-router";
 import { startBoincClient } from "../composables/useRpc";
+import { useInstallOnboardingBus } from "../composables/useInstallOnboardingBus";
 import { CONNECTION_STATE, CONNECTION_MODE } from "../types/boinc";
 import type { ConnectionMode } from "../types/boinc";
 
@@ -56,6 +58,8 @@ const mode = ref<ConnectionMode>(CONNECTION_MODE.LOCAL);
 let currentOS: OS = "linux";
 const dataDir = ref("");
 const clientDir = ref("");
+const isClientMissing = ref(false);
+const installOnboardingBus = useInstallOnboardingBus();
 const host = ref("localhost");
 const port = ref(31416);
 const password = ref("");
@@ -71,16 +75,40 @@ onMounted(async () => {
   } catch {
     // currentOS stays "linux" as safe fallback
   } finally {
-    if (!dataDir.value) dataDir.value = defaultDataDir(currentOS);
+    const detectedDataDir = await detectDataDir().catch(() => null);
+    // Checked after the await: the user may apply a recent connection meanwhile.
+    if (!dataDir.value) {
+      dataDir.value = detectedDataDir ?? defaultDataDir(currentOS);
+    }
     if (!clientDir.value) {
       try {
         clientDir.value = await detectClientDir();
       } catch {
         clientDir.value = defaultClientDir(currentOS);
+        isClientMissing.value = true;
       }
     }
     osLoading.value = false;
   }
+});
+
+// The paths shown here were detected before the install ran; without this
+// refresh Connect would keep targeting a client that isn't there.
+async function adoptInstalledClient() {
+  let detectedClientDir: string;
+  try {
+    detectedClientDir = await detectClientDir();
+  } catch {
+    return;
+  }
+  const detectedDataDir = await detectDataDir().catch(() => null);
+  clientDir.value = detectedClientDir;
+  dataDir.value = detectedDataDir ?? defaultDataDir(currentOS);
+  isClientMissing.value = false;
+}
+
+installOnboardingBus.on((event) => {
+  if (event === "finished") adoptInstalledClient();
 });
 
 function saveRecent(entry: RecentConnection) {
@@ -246,6 +274,22 @@ function formatTimestamp(ts: number): string {
               :placeholder="$t('connect.clientDirPlaceholder')"
             />
           </label>
+          <p
+            v-if="isClientMissing"
+            class="install-hint"
+            data-testid="install-hint"
+          >
+            {{ $t("connect.clientMissing") }}
+            <button
+              class="install-link"
+              type="button"
+              data-testid="install-boinc-btn"
+              :disabled="connecting"
+              @click="installOnboardingBus.emit('requested')"
+            >
+              {{ $t("connect.installBoinc") }}
+            </button>
+          </p>
         </template>
 
         <!-- Remote mode -->
@@ -432,6 +476,21 @@ function formatTimestamp(ts: number): string {
 .field-input:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.install-hint {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.install-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--color-accent, #0b74de);
+  cursor: pointer;
+  font-size: inherit;
 }
 
 .connect-btn {

@@ -279,7 +279,7 @@ fn find_app_on_mount(mount: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn hdiutil_attach(dmg: &Path) -> Result<String, String> {
+pub(crate) fn hdiutil_attach(dmg: &Path) -> Result<String, String> {
     let output = std::process::Command::new("hdiutil")
         .args(["attach", "-nobrowse", "-readonly", "-plist"])
         .arg(dmg)
@@ -310,7 +310,7 @@ fn hdiutil_attach(dmg: &Path) -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn hdiutil_detach(mount: &str) -> Result<(), String> {
+pub(crate) fn hdiutil_detach(mount: &str) -> Result<(), String> {
     let _ = std::process::Command::new("hdiutil")
         .args(["detach", "-force", mount])
         .output();
@@ -318,7 +318,7 @@ fn hdiutil_detach(mount: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn ditto(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn ditto(src: &Path, dst: &Path) -> Result<(), String> {
     let output = std::process::Command::new("ditto")
         .arg(src)
         .arg(dst)
@@ -355,7 +355,7 @@ fn is_writable(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-async fn download_file_to(url: &str, path: &Path) -> Result<(), String> {
+pub(crate) async fn download_file_to(url: &str, path: &Path) -> Result<(), String> {
     let response = reqwest::get(url)
         .await
         .map_err(|e| format!("Download failed: {e}"))?;
