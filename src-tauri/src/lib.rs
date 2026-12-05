@@ -6,6 +6,7 @@ mod tray;
 mod updater;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod verified_download;
+mod windows_boinc_setup;
 #[cfg(any(target_os = "windows", test))]
 mod windows_installer;
 
@@ -833,8 +834,9 @@ fn is_boinc_running() -> bool {
 /// Resolve the BOINC client executable path.
 ///
 /// When `client_dir` is empty, tries platform-specific candidate paths in order
-/// and returns the first one that exists. On macOS this covers the app bundle
-/// install, the CLI-only install and the per-user client Fresco installs itself.
+/// and returns the first one that exists. On Windows this starts with the folder
+/// the official installer recorded. On macOS this covers the app bundle install,
+/// the CLI-only install and the per-user client Fresco installs itself.
 ///
 /// When `client_dir` is provided, normalizes it (file vs directory) and checks
 /// that the resulting path exists.
@@ -843,7 +845,7 @@ fn resolve_boinc_exe(client_dir: &str) -> Result<String, String> {
 
     if client_dir.is_empty() {
         let candidates: Vec<String> = if cfg!(target_os = "windows") {
-            vec![r"C:\Program Files\BOINC\boinc.exe".to_string()]
+            windows_boinc_setup::client_exe_candidates()
         } else if cfg!(target_os = "macos") {
             let mut candidates = vec![
                 "/Applications/BOINCManager.app/Contents/Resources/boinc".to_string(),
@@ -895,10 +897,14 @@ fn detect_boinc_client_dir() -> Result<String, String> {
     Ok(parent)
 }
 
-/// Data directory of the detected client when it differs from the platform
-/// default — that is, for the per-user client Fresco installs on macOS.
+/// Data directory of the local client when it may differ from the platform
+/// default: the folder the official installer recorded on Windows, or the
+/// per-user client's on macOS.
 #[tauri::command]
 fn detect_boinc_data_dir() -> Option<String> {
+    if cfg!(target_os = "windows") {
+        return windows_boinc_setup::data_dir();
+    }
     let exe_path = resolve_boinc_exe("").ok()?;
     if !standalone_client::is_standalone_client(std::path::Path::new(&exe_path)) {
         return None;

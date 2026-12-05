@@ -33,8 +33,9 @@ export function detectDataDir(): Promise<string | null> {
 }
 
 /**
- * Data directory of the local client: the platform default, unless Fresco
- * installed a per-user client that keeps its data in the user's home.
+ * Data directory of the local client: the platform default, unless the
+ * official Windows installer recorded another folder or Fresco installed a
+ * per-user macOS client that keeps its data in the user's home.
  */
 export async function resolveLocalDataDir(): Promise<string> {
   const detectedDataDir = await detectDataDir().catch(() => null);

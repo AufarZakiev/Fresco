@@ -10,8 +10,9 @@
 //!
 //! Everything else follows the official installer's defaults: the client
 //! runs under the signed-in user's account rather than as a service, with
-//! its program in `C:\Program Files\BOINC` and its data in
-//! `C:\ProgramData\BOINC`.
+//! its program in `Program Files\BOINC` and its data in `ProgramData\BOINC`
+//! on the system drive. `windows_boinc_setup` finds them from the
+//! installer's record.
 
 use std::path::Path;
 
@@ -113,9 +114,6 @@ mod system {
 
     const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
     const PACKAGE_FILE_NAME: &str = "BOINC.msi";
-    const CLIENT_EXE_NAME: &str = "boinc.exe";
-    /// Where the official installer records its settings, `INSTALLDIR` among them.
-    const BOINC_SETUP_KEY: &str = r"SOFTWARE\Space Sciences Laboratory, U.C. Berkeley\BOINC Setup";
     const SYSTEM_ENVIRONMENT_KEY: &str =
         r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
     /// Lets others read a file but neither change nor delete it.
@@ -125,7 +123,9 @@ mod system {
 
     /// `owner_window` is the window the administrator prompt belongs to.
     pub(crate) async fn install(owner_window: Option<isize>) -> Result<(), String> {
-        reject_install_elsewhere()?;
+        if is_boinc_installed()? {
+            return Ok(());
+        }
         let architecture = native_processor_architecture();
         let setup_program = setup_program_for(&architecture)
             .ok_or_else(|| format!("BOINC isn't available for {architecture} processors"))?;
@@ -142,28 +142,11 @@ mod system {
             .map_err(|e| format!("BOINC installation failed: {e}"))?
     }
 
-    /// Installing over a BOINC that Fresco can't see would strip its Manager.
-    fn reject_install_elsewhere() -> Result<(), String> {
-        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
-
-        let install_dir: String = match RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey(BOINC_SETUP_KEY)
-            .and_then(|key| key.get_value("INSTALLDIR"))
-        {
-            Ok(install_dir) => install_dir,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => {
-                return Err(format!(
-                    "Failed to check for an existing BOINC installation: {error}"
-                ))
-            }
-        };
-        if Path::new(&install_dir).join(CLIENT_EXE_NAME).exists() {
-            return Err(format!(
-                "BOINC is already installed in {install_dir}. Skip this step and choose that folder on the connection screen"
-            ));
-        }
-        Ok(())
+    /// Installing over an existing BOINC would strip its Manager, so an
+    /// installer record that can't be read is an error rather than a "no".
+    fn is_boinc_installed() -> Result<bool, String> {
+        crate::windows_boinc_setup::check_record_readable()?;
+        Ok(crate::resolve_boinc_exe("").is_ok())
     }
 
     /// The registry holds the machine's own architecture even when Fresco
@@ -191,7 +174,9 @@ mod system {
         let result = write_locked_package(&package_path, package).and_then(|_locked_package| {
             reject_linked_work_dir(&work_dir)?;
             // BOINC may have been installed while the package was downloading.
-            reject_install_elsewhere()?;
+            if is_boinc_installed()? {
+                return Ok(());
+            }
             let exit_code = run_elevated_and_wait(
                 &msiexec_path()?,
                 &msiexec_parameters(&package_path),
