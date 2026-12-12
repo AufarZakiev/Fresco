@@ -483,19 +483,22 @@ async function handleContextAction(action: string) {
 }
 
 async function handleSuspendResume() {
+  const tasks = selectedTasks.value;
+  if (actionBusy.value || !tasks.length) return;
+
+  // Each RPC refreshes the task list, so keep the action chosen at click time.
+  const resume = allSelectedSuspended.value;
   actionBusy.value = true;
   try {
-    for (const task of selectedTasks.value) {
-      if (task.suspended_via_gui) {
+    for (const task of tasks) {
+      if (resume) {
         await store.resumeTask(task.project_url, task.name);
-      } else {
+      } else if (!task.suspended_via_gui) {
         await store.suspendTask(task.project_url, task.name);
       }
     }
     toast.show(
-      allSelectedSuspended.value
-        ? t("tasks.toast.resumed")
-        : t("tasks.toast.suspended"),
+      resume ? t("tasks.toast.resumed") : t("tasks.toast.suspended"),
       "success",
     );
   } catch (e) {

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
+import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import TasksView from "./TasksView.vue";
 import { useTasksStore } from "../stores/tasks";
+import { useToastStore } from "../stores/toast";
 import { useProjectsStore } from "../stores/projects";
 import type { TaskResult } from "../types/boinc";
 
@@ -48,6 +50,7 @@ function makeTask(overrides: Partial<TaskResult> = {}): TaskResult {
 
 describe("TasksView", () => {
   beforeEach(() => {
+    vi.mocked(invoke).mockReset();
     setActivePinia(createPinia());
   });
 
@@ -145,6 +148,75 @@ describe("TasksView", () => {
     await wrapper.find("tbody tr").trigger("click");
 
     expect(wrapper.text()).toContain("Resume");
+  });
+
+  it.each([
+    { action: "Suspend", suspended: false, message: "Tasks suspended" },
+    { action: "Resume", suspended: true, message: "Tasks resumed" },
+  ])("reports $action after a refresh", async ({ action, suspended, message }) => {
+    const store = useTasksStore();
+    store.tasks = [makeTask({ suspended_via_gui: suspended })];
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce([makeTask({ suspended_via_gui: !suspended })]);
+
+    const wrapper = mount(TasksView);
+    await wrapper.get("tbody tr").trigger("click");
+    const button = wrapper.get(".drawer-section button");
+    expect(button.text()).toBe(action);
+    await button.trigger("click");
+    await flushPromises();
+
+    expect(invoke).toHaveBeenCalledWith(
+      suspended ? "resume_task" : "suspend_task",
+      { projectUrl: store.tasks[0].project_url, name: store.tasks[0].name },
+    );
+    expect(store.tasks[0].suspended_via_gui).toBe(!suspended);
+    expect(useToastStore().toasts).toMatchObject([
+      { message, type: "success" },
+    ]);
+  });
+
+  it("leaves already suspended tasks alone when suspending a mixed selection", async () => {
+    const store = useTasksStore();
+    const paused = makeTask({ name: "paused", suspended_via_gui: true });
+    const running = makeTask();
+    store.tasks = [paused, running];
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValue([paused, { ...running, suspended_via_gui: true }]);
+
+    const wrapper = mount(TasksView);
+    const rows = wrapper.findAll("tbody tr");
+    await rows[0].trigger("click");
+    await rows[1].trigger("click", { ctrlKey: true });
+    const button = wrapper.get(".drawer-section button");
+    expect(button.text()).toBe("Suspend");
+    await button.trigger("click");
+    await flushPromises();
+
+    expect(invoke).not.toHaveBeenCalledWith("resume_task", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("suspend_task", {
+      projectUrl: paused.project_url,
+      name: paused.name,
+    });
+    expect(invoke).toHaveBeenCalledWith("suspend_task", {
+      projectUrl: running.project_url,
+      name: running.name,
+    });
+    expect(useToastStore().toasts[0].message).toBe("Tasks suspended");
+  });
+
+  it("reports an error when the task RPC fails", async () => {
+    useTasksStore().tasks = [makeTask()];
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("offline"));
+
+    const wrapper = mount(TasksView);
+    await wrapper.get("tbody tr").trigger("click");
+    await wrapper.get(".drawer-section button").trigger("click");
+    await flushPromises();
+
+    expect(useToastStore().toasts).toMatchObject([{ type: "error" }]);
   });
 
   it("shows abort confirmation dialog", async () => {
